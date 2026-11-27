@@ -1,0 +1,105 @@
+# Out-of-sample hierarchical risk parity study.
+# Every economic choice used by the pipeline is declared here.
+
+universe:
+  - SPY
+  - QQQ
+  - IWM
+  - EFA
+  - EEM
+  - TLT
+  - IEF
+  - LQD
+  - HYG
+  - GLD
+  - DBC
+  - VNQ
+
+dates:
+  start: "2015-01-01"
+  end: "2026-10-31"
+
+# Trailing observations used to estimate means and covariances.
+# A weight dated t is fit on returns through t and earns returns after t.
+estimation_window_days: 252
+rebalance_freq: "ME"
+transaction_cost_bps: 5.0
+linkage_method: "single"  # "single" or "ward"
+
+annualization_factor: 252
+risk_free_rate: 0.0
+# Mean-variance risk aversion. Mean and covariance are scaled by
+# annualization_factor inside the utility, so this coefficient is the
+# annual-unit risk aversion. Rescaling both moments by the same constant
+# does not change the no-L2 argmax; it only puts l2_penalty on that scale.
+risk_aversion: 5.0
+l2_penalty: 0.05
+cvar_level: 0.95
+
+# Reuse 00_data/raw when the cached panel already covers this universe.
+refresh_data: false
+
+strategies:
+  - name: EqualWeight
+    label: "Equal Weight"
+    optimizer: equal_weight
+    covariance: sample
+  - name: IVP
+    label: "Inverse Volatility"
+    optimizer: ivp
+    covariance: sample
+  - name: GMV
+    label: "GMV"
+    optimizer: gmv
+    covariance: sample
+  - name: GMV_RMT
+    label: "GMV (RMT)"
+    optimizer: gmv
+    covariance: rmt
+  - name: MVO
+    label: "MVO"
+    optimizer: mvo
+    covariance: sample
+  - name: MVO_L2
+    label: "MVO-L2"
+    optimizer: mvo_l2
+    covariance: sample
+  - name: MVO_RMT
+    label: "MVO (RMT)"
+    optimizer: mvo
+    covariance: rmt
+  - name: MaxSharpe
+    label: "Max Sharpe"
+    optimizer: max_sharpe
+    covariance: sample
+  - name: HRP_Sample
+    label: "HRP (Sample)"
+    optimizer: hrp
+    covariance: sample
+  - name: HRP_LedoitWolf
+    label: "HRP (Ledoit-Wolf)"
+    optimizer: hrp
+    covariance: ledoit_wolf
+  - name: HRP_RMT
+    label: "HRP (RMT)"
+    optimizer: hrp
+    covariance: rmt
+
+# Wealth, drawdown, and HHI charts.
+plot_strategies:
+  - MVO
+  - GMV
+  - IVP
+  - HRP_RMT
+
+# Stacked weight charts. The first panel is the hierarchical book;
+# the second is the mean-variance book it is compared with.
+weight_stack_strategies:
+  - HRP_RMT
+  - MVO
+
+paths:
+  raw_prices: "00_data/raw/adj_close_prices.csv"
+  processed_returns: "00_data/processed/simple_returns.csv"
+  tables_dir: "02_output/tables"
+  figures_dir: "02_output/figures"

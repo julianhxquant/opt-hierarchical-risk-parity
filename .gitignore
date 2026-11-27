@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# This study is pure Python. Notebooks are intentionally out of scope.
+*.ipynb
+.ipynb_checkpoints/
+
+# Scratch space: keep the directory, ignore its contents.
+03_temp/*
+!03_temp/.gitkeep
+
+# LaTeX intermediates
+*.aux
+*.log
+*.out
+*.bbl
+*.blg
+*.toc
+*.synctex.gz
+
+# OS / editor
+.DS_Store
+Thumbs.db

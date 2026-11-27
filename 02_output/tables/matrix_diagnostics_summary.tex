@@ -1,0 +1,15 @@
+\begin{table}[htbp]
+\centering
+\caption{Covariance conditioning across out-of-sample rebalance windows. $\kappa = \lambda_{\max} / \lambda_{\min}$. Signal counts and $\lambda_+$ refer to the correlation matrix under the Marchenko-Pastur bound. Shrinkage is the Ledoit-Wolf intensity.}
+\label{tab:condition-summary}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrr}
+\toprule
+Estimator & Median kappa & Mean kappa & Max kappa & Median shrinkage & Median lambda+ & Median n signal \\
+\midrule
+Sample & 671.7 & 772.2 & 1949 & --- & --- & --- \\
+Ledoit-Wolf & 142.9 & 140.5 & 255.2 & 0.03456 & --- & --- \\
+RMT denoised & 181 & 190.4 & 414.8 & --- & 1.484 & 2 \\
+\bottomrule
+\end{tabular}}
+\end{table}

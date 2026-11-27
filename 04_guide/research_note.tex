@@ -1,0 +1,520 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage[round,authoryear]{natbib}
+\usepackage[colorlinks=true,linkcolor=black,citecolor=blue,urlcolor=blue]{hyperref}
+
+\graphicspath{{../02_output/figures/}}
+
+\title{Hierarchical Risk Parity under Sample, Shrunk,\\ and Denoised Covariances}
+\author{Quantitative Research Note}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Mean-variance optimization treats the sample covariance as if it were the population matrix and then inverts it.
+That inversion amplifies estimation error along the smallest eigenvalues, which is the practical content of Markowitz's curse.
+This note states the curse formally, recalls the Ledoit--Wolf shrinkage estimator and the Marchenko--Pastur law used to separate signal eigenvalues from the noise bulk, and derives the three stages of hierarchical risk parity (HRP): correlation distance, quasi-diagonal seriation, and top-down inverse-variance bisection.
+The algebra never inverts the full covariance.
+An out-of-sample implementation on twelve ETFs, from January 2015 through October 2026, rebalances at each month-end on a trailing 252-day window and charges five basis points on L1 turnover of the drifted book.
+HRP is compared with equal weight, inverse volatility, long-only global minimum variance, mean-variance, L2-regularized mean-variance, and maximum Sharpe.
+The recorded differences are descriptive.
+What the design isolates is weight stability and the refusal to spend a degree of freedom on a sample mean.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:introduction}
+
+\cite{markowitz1952} replaced a return-only ranking of assets with a tradeoff between expected return and variance.
+The object of that tradeoff is a covariance.
+Once the number of free entries in the covariance is large relative to the length of the estimation window, the matrix that enters the optimizer is a noisy version of the matrix that will govern the next period.
+\cite{michaud1989} called the resulting out-of-sample disappointment Markowitz's curse: the optimizer overfits the errors that are most useful to it, because those errors lie in the directions the inverse magnifies.
+
+\cite{lopezdeprado2016} proposed a construction that does not invert the full covariance and does not require a vector of expected returns.
+Assets are clustered by a distance built from correlation.
+The covariance is reordered into a quasi-diagonal form, and capital is split recursively between clusters in inverse proportion to a simple variance estimate.
+The only optimization inside a cluster is inverse variance on the diagonal.
+This note writes that construction down completely, places two standard covariance cleanups next to it, and evaluates both on a common walk-forward clock.
+
+Section~\ref{sec:curse} states the inversion problem.
+Section~\ref{sec:covariance} gives the sample covariance, Ledoit--Wolf shrinkage, and Marchenko--Pastur denoising.
+Section~\ref{sec:hrp} derives HRP.
+Section~\ref{sec:benchmarks} records the convex benchmarks.
+Section~\ref{sec:design} fixes the empirical design, including the rule that prevents look-ahead.
+Section~\ref{sec:results} reads the conditioning, performance, and concentration evidence produced by that design.
+
+\section{Markowitz's curse}
+\label{sec:curse}
+
+Let $r$ be an $N$-vector of simple returns with mean $\mu$ and covariance $\Sigma$.
+The long-only mean-variance problem used in this study is
+\begin{equation}
+\label{eq:mvo}
+\max_{w \in \mathbb{R}^N}
+\;
+\mu_a^{\top} w - \frac{\gamma}{2} w^{\top} \Sigma_a w
+\quad
+\text{subject to}
+\quad
+\mathbf{1}^{\top} w = 1,
+\;
+w \ge 0,
+\end{equation}
+where $(\mu_a, \Sigma_a)$ are the daily moments scaled by a common annualization factor and $\gamma > 0$ is risk aversion.
+Without the inequality constraints, and with a linear return target instead of a penalty, the first-order condition of the classical problem is linear in $\Sigma^{-1}\mu$.
+The spectral form of that inverse is the source of the curse.
+Write $\Sigma = Q \Lambda Q^{\top}$ with $\Lambda = \mathrm{diag}(\lambda_1, \ldots, \lambda_N)$ and $\lambda_1 \ge \cdots \ge \lambda_N > 0$.
+Then
+\begin{equation}
+\label{eq:inverse}
+\Sigma^{-1}
+=
+\sum_{k=1}^{N} \frac{1}{\lambda_k} q_k q_k^{\top},
+\end{equation}
+so an error in a small eigenvalue is multiplied by $1/\lambda_k$.
+The condition number
+\begin{equation}
+\label{eq:kappa}
+\kappa(\Sigma) = \frac{\lambda_{\max}(\Sigma)}{\lambda_{\min}(\Sigma)}
+\end{equation}
+summarizes how unbalanced that magnification is.
+A matrix with $\kappa(\Sigma)$ near one treats every direction similarly.
+A matrix with a large condition number has a few well-measured directions and a subspace in which noise dominates the inverse.
+Quadratic programming does not need an explicit inverse to feel the same geometry: the level sets of $w^{\top}\Sigma w$ are long and thin in the noisy subspace, and the solver rides those thin directions whenever they appear to reduce variance or raise the sample mean.
+
+Two distinct inputs are being estimated.
+The covariance has $N(N+1)/2$ free entries.
+The mean has $N$ entries, and for asset returns the mean is estimated much less precisely than the variance \citep{michaud1989}.
+Cleaning $\Sigma$ can shrink $\kappa(\Sigma)$.
+It cannot invent a reliable $\mu$.
+A method that never forms $\mu$, and that uses $\Sigma$ only through quadratic forms of long-only inverse-variance vectors, is therefore a response to both parts of the curse rather than only to the condition number.
+
+\section{Covariance estimation}
+\label{sec:covariance}
+
+Throughout, $X$ is a $T \times N$ matrix of simple returns and $X_c$ is $X$ after subtracting the column means.
+The cross-section in the empirical section is small ($N = 12$) and the window is a trading year ($T = 252$), so these estimators are not being asked to regularize a singular matrix.
+They are being asked whether a modest noise correction changes the books that consume the covariance.
+The diagnostics below are computed on the same trailing windows the backtest uses.
+
+\subsection{Sample covariance}
+
+The unbiased sample covariance is
+\begin{equation}
+\label{eq:sample}
+S = \frac{1}{T-1} X_c^{\top} X_c.
+\end{equation}
+If $T > N$ and the rows are not perfectly collinear, $S$ is positive definite and $\kappa(S)$ is finite.
+Positive semidefiniteness can fail numerically, by an eigenvalue on the order of machine precision.
+In that case the implementation adds $|\lambda_{\min}| I$.
+The shift is a floating-point correction, not a shrinkage target.
+When $S$ is already positive semidefinite the shift is zero.
+
+\subsection{Ledoit--Wolf shrinkage}
+
+\cite{ledoitwolf2004jma,ledoitwolf2004jpm} replace $S$ with a convex combination of the maximum-likelihood covariance and a scaled identity.
+Let $S_{\mathrm{mle}} = X_c^{\top} X_c / T$ and $\mu_0 = \mathrm{tr}(S_{\mathrm{mle}}) / N$.
+The shrunk matrix on the maximum-likelihood scale is
+\begin{equation}
+\label{eq:lw}
+\hat\Sigma_{\mathrm{LW}}
+=
+(1 - \delta) S_{\mathrm{mle}} + \delta \mu_0 I,
+\qquad
+\delta \in [0, 1].
+\end{equation}
+The intensity $\delta$ is the closed form that minimizes expected squared Frobenius loss against the population covariance, clipped to the unit interval so the combination cannot extrapolate past the target.
+The matrix is then multiplied by $T/(T-1)$.
+That rescaling matches the trace convention of \eqref{eq:sample}.
+HRP and global minimum variance are invariant to a positive rescaling of $\Sigma$.
+Mean-variance is not, because $\mu$ and $\Sigma$ enter with different roles, so the estimators have to share a scale before they are compared inside \eqref{eq:mvo}.
+
+The target $\mu_0 I$ has condition number one.
+Any $\delta > 0$ therefore pulls $\kappa(\hat\Sigma_{\mathrm{LW}})$ down relative to $S_{\mathrm{mle}}$, with the strength of the pull chosen by the data rather than by a grid search.
+
+\subsection{Marchenko--Pastur denoising}
+\label{sec:rmt}
+
+\cite{marchenkopastur1967} describe the limiting spectrum of a sample covariance built from noise.
+Let the columns of a $T \times N$ noise matrix be i.i.d.\ with variance $\sigma^2$, and let $N/T$ stay bounded as both dimensions grow.
+The eigenvalues of the corresponding sample correlation matrix concentrate on $[\lambda_-, \lambda_+]$, where
+\begin{equation}
+\label{eq:mp}
+\lambda_{\pm}
+=
+\sigma^2
+\left(
+1 \pm \sqrt{\frac{N}{T}}
+\right)^{2}.
+\end{equation}
+On that interval the limiting density is
+\begin{equation}
+\label{eq:mp-density}
+\rho(\lambda)
+=
+\frac{T}{2\pi \sigma^2 N}
+\frac{\sqrt{(\lambda_+ - \lambda)(\lambda - \lambda_-)}}{\lambda},
+\qquad
+\lambda \in [\lambda_-, \lambda_+],
+\end{equation}
+and zero outside it when $\lambda_-$ is positive.
+Eigenvalues above $\lambda_+$ are not explained by that noise law.
+They are the candidates for genuine factor structure.
+
+The denoising step used here follows that cutoff literally.
+Correlation eigenvalues are computed from $S$.
+For a correlation matrix the average eigenvalue is one, so the noise scale is set at $\sigma^2 = 1$ and the upper edge is exactly \eqref{eq:mp}.
+Every eigenvalue at or below $\lambda_+$ is replaced by the average of those noise eigenvalues.
+The sum of the spectrum is unchanged by that replacement, which is the trace-preservation step.
+Eigenvalues above $\lambda_+$ are left as they are.
+If the entire spectrum lies in the bulk, every eigenvalue is replaced by the average and the correlation collapses toward the identity.
+The rebuilt matrix is rescaled to a unit diagonal, then multiplied by the outer product of the sample standard deviations.
+The diagonal of the resulting covariance equals the diagonal of $S$, so the asset variances are not shrunk and $\mathrm{tr}(\hat\Sigma_{\mathrm{RMT}}) = \mathrm{tr}(S)$.
+What changes is the correlation structure that the optimizer is allowed to treat as signal.
+
+This is a one-shot spectral clip, not a fitted density match.
+With $\sigma^2 = 1$ the bound does not chase the residual variance downward after large spikes have been removed, which would reclassify part of the bulk as signal.
+The conservative edge is the object named in \eqref{eq:mp}.
+
+\section{Hierarchical risk parity}
+\label{sec:hrp}
+
+HRP has three stages \citep{lopezdeprado2016}.
+The input is a covariance with strictly positive diagonal.
+No expected-return vector is required, and $\Sigma^{-1}$ is never formed.
+
+\subsection{Correlation distance and linkage}
+
+Convert $\Sigma$ to a correlation matrix $\rho$ by the usual diagonal scaling.
+The distance between assets $i$ and $j$ is
+\begin{equation}
+\label{eq:distance}
+d_{ij}
+=
+\sqrt{\frac{1}{2}\bigl(1 - \rho_{ij}\bigr)}.
+\end{equation}
+It is zero for perfect correlation, $\sqrt{1/2}$ for zero correlation, and one for perfect negative correlation.
+Correlation is not itself a Euclidean distance, and a single large pairwise correlation should not by itself decide the dendrogram if the rest of the row disagrees.
+The second transformation therefore compares entire distance profiles.
+With $d_{\cdot i}$ the $i$-th column of $d$,
+\begin{equation}
+\label{eq:euclidean}
+\tilde d_{ij}
+=
+\sqrt{\sum_{k=1}^{N} \bigl(d_{ki} - d_{kj}\bigr)^2}.
+\end{equation}
+Single linkage is applied to the condensed matrix $\tilde d$.
+Ward linkage, when selected, is applied to the rows of $d$, whose pairwise Euclidean distances are $\tilde d$ by construction of \eqref{eq:euclidean}.
+Ward is valid in that embedding because the metric is Euclidean.
+The default in the study is single linkage, the choice in \citet{lopezdeprado2016}.
+
+\subsection{Quasi-diagonalization}
+
+A linkage matrix stores each merge as a pair of children.
+Seriation expands the root from left child to right child until every node is an original asset.
+The resulting permutation $\pi$ places assets that merged early next to each other.
+Reordering rows and columns of $\rho$ by $\pi$ moves the large correlations toward the diagonal.
+That reordered matrix is the quasi-diagonal form.
+The permutation is the same leaf order a dendrogram draws from the linkage, so the heatmap and the tree describe one clustering.
+
+\subsection{Recursive bisection}
+
+Initialize $w = \mathbf{1}$ and place every asset, in the seriated order $\pi$, into one cluster.
+While a cluster contains more than one asset, split it by position into a left block $L$ and a right block $R$ of lengths $\lfloor |C|/2 \rfloor$ and $|C| - \lfloor |C|/2 \rfloor$.
+Inside a block $B$, inverse-variance weights use only the diagonal,
+\begin{equation}
+\label{eq:ivp-cluster}
+v_{i}
+=
+\frac{1/\Sigma_{ii}}{\sum_{j \in B} 1/\Sigma_{jj}},
+\qquad i \in B.
+\end{equation}
+The cluster variance is the quadratic form of those weights on the block covariance, not on its diagonal alone:
+\begin{equation}
+\label{eq:cluster-var}
+\tilde V_B = v_B^{\top} \Sigma_B v_B.
+\end{equation}
+Capital is then rescaled by
+\begin{equation}
+\label{eq:alpha}
+\alpha
+=
+1 - \frac{\tilde V_L}{\tilde V_L + \tilde V_R},
+\qquad
+w_L \leftarrow \alpha w_L,
+\qquad
+w_R \leftarrow (1 - \alpha) w_R.
+\end{equation}
+The lower-variance child receives the larger share.
+Because each split multiplies a partition of the current weight vector by $\alpha$ and $1-\alpha$, the weights remain positive and sum to one after every split.
+A one-asset cluster has variance $\Sigma_{ii}$, since its inverse-variance weight is one.
+Two uncorrelated assets with variances $\sigma_1^2$ and $\sigma_2^2$ therefore receive weights proportional to $1/\sigma_i^2$.
+That is the base case of the recursion, and it is the check used in the test suite.
+
+The split is positional on the seriated list.
+It is not a second clustering.
+Quasi-diagonalization has already arranged the list so that a positional cut falls between groups the tree kept apart.
+On a block-diagonal correlation with two equal-variance pairs, the first cut separates the pairs, \eqref{eq:ivp-cluster} is one-half inside each pair, and \eqref{eq:alpha} allocates between pairs in inverse proportion to \eqref{eq:cluster-var}.
+
+\section{Benchmark allocations}
+\label{sec:benchmarks}
+
+The study runs the following long-only books.
+Each one is fully invested.
+
+\paragraph{Equal weight.}
+$w_i = 1/N$.
+No covariance is required.
+The strategy is still labeled with a covariance in the configuration so that every row has the same fields.
+
+\paragraph{Inverse volatility.}
+$w_i \propto 1/\sigma_i$, with $\sigma_i = \sqrt{\Sigma_{ii}}$ from the selected covariance.
+This is not \eqref{eq:ivp-cluster}.
+HRP uses inverse variance inside a cluster and then splits clusters by \eqref{eq:alpha}.
+Inverse volatility is the one-level special case that ignores correlation entirely.
+Because Marchenko--Pastur denoising preserves $\Sigma_{ii}$, inverse volatility is invariant to that denoising.
+It is therefore run once, on the sample diagonal.
+
+\paragraph{Global minimum variance.}
+\begin{equation}
+\label{eq:gmv}
+\min_w \; w^{\top}\Sigma w
+\quad
+\text{subject to}
+\quad
+\mathbf{1}^{\top} w = 1,
+\;
+w \ge 0.
+\end{equation}
+On a diagonal covariance the solution is inverse variance.
+Off-diagonal structure moves it.
+The same program is solved on the sample covariance and on the denoised covariance, which separates ``a better $\Sigma$'' from ``a different allocator.''
+
+\paragraph{Mean-variance and L2 regularization.}
+Problem \eqref{eq:mvo} is solved on the sample covariance and on the denoised covariance.
+The L2 variant subtracts $(\lambda / 2)\,\|w\|_2^2$ with $\lambda \ge 0$.
+A large $\lambda$ dominates both the mean and the variance terms and collapses $w$ to $1/N$.
+The configured penalty is small enough to discourage a corner solution without reproducing equal weight.
+As noted under \eqref{eq:mvo}, scaling $\mu$ and $\Sigma$ by the same annualization factor does not change the argmax when $\lambda = 0$.
+The scaling exists so that a nonzero $\lambda$ is expressed in annual units.
+
+\paragraph{Maximum Sharpe.}
+With excess mean $\mu_e = \mu - r_f$, the long-only maximum-Sharpe portfolio solves
+\begin{equation}
+\label{eq:sharpe}
+\min_w \; w^{\top}\Sigma w
+\quad
+\text{subject to}
+\quad
+\mu_e^{\top} w = 1,
+\;
+w \ge 0,
+\end{equation}
+and the solution is normalized onto the simplex.
+The constraint is homogeneous, so the subsequent normalization does not change the Sharpe ratio.
+If every excess mean is non-positive, no long-only portfolio has a positive excess return and the book falls back to \eqref{eq:gmv}.
+
+All four convex programs are solved numerically.
+A ridge of $10^{-10} I$ is added to the Hessian so a semidefinite matrix stays inside the solver's domain.
+That ridge is not the L2 penalty.
+The L2 penalty is the configured $\lambda$ and is zero unless the strategy asks for it.
+
+\section{Empirical design}
+\label{sec:design}
+
+The universe is twelve ETFs: SPY, QQQ, IWM, EFA, EEM, TLT, IEF, LQD, HYG, GLD, DBC, and VNQ.
+Prices are auto-adjusted closes from 1 January 2015 through 31 October 2026.
+Simple returns are $P_t/P_{t-1} - 1$.
+A date is kept only when every asset has a positive price.
+Nothing is forward-filled.
+The resulting panel runs from 5 January 2015 through 30 October 2026.
+
+The estimation window is 252 trading days.
+The rebalance frequency is month-end: the last available session in each month, provided the trailing window lies entirely inside the sample and at least one later return exists for the new weights to earn.
+A target dated $t$ is a function of returns on $\{t-\text{window}+1, \ldots, t\}$ only.
+
+The book is funded at the first target.
+That funding trade has no inherited portfolio, so it is excluded from average turnover.
+Thereafter the weight carried into a session earns that session's return.
+If $w$ is the incoming weight and $r_d$ is the simple-return vector, the drifted book at the close is
+\begin{equation}
+\label{eq:drift}
+w_d^{-}
+=
+\frac{w \odot (1 + r_d)}{1 + w^{\top} r_d}.
+\end{equation}
+On an ordinary session, $w_d^{-}$ is what the next session carries in.
+On a rebalance date the return has already been earned by the incoming weight, and the trade replaces $w_d^{-}$ with the new target $w_t^{+}$.
+Turnover is the exact L1 trade
+\begin{equation}
+\label{eq:turnover}
+\tau_t = \sum_{i=1}^{N} \bigl|w_{t,i}^{+} - w_{t,i}^{-}\bigr|,
+\end{equation}
+and the cost $c \tau_t$ is subtracted from that day's simple portfolio return.
+The target $w_t^{+}$ earns returns strictly after $t$.
+The configured cost is $c = 5 / 10{,}000$, five basis points per unit of L1 turnover.
+
+Reported return is the geometric annualization of the net simple-return path,
+$(W)^{252/T} - 1$.
+Volatility, Sharpe, and Sortino use the sample standard deviation with one degree of freedom and a zero risk-free rate, so Sharpe is an annualized return-to-volatility ratio.
+Sortino's downside deviation puts positive excesses at zero and divides by the full sample, not by the number of negative days.
+Calmar is the geometric annualized return divided by the absolute maximum drawdown.
+Historical 95\% CVaR is the mean loss on days at or below the empirical 5\% quantile, reported as a positive daily number.
+Concentration is the Herfindahl--Hirschman index of the drifted holdings,
+\begin{equation}
+\label{eq:hhi}
+\mathrm{HHI}_t = \sum_{i=1}^{N} w_{i,t}^{2},
+\qquad
+N_{\mathrm{eff}, t} = 1 / \mathrm{HHI}_t.
+\end{equation}
+$N_{\mathrm{eff}}$ is the inverse-Herfindahl count of holdings.
+It is not the eigenvalue effective-number statistic that uses the covariance of the weighted portfolio.
+Average turnover is the mean of $\tau_t$ on rebalance dates inside the profit-and-loss sample.
+The inception date is outside that sample.
+
+The same dates and the same net-of-cost clock are used for every strategy.
+Nothing in the performance table is an in-sample fit of the full 2015--2026 covariance.
+
+\section{Evidence}
+\label{sec:results}
+
+\subsection{Conditioning}
+
+Table~\ref{tab:condition-summary} summarizes $\kappa(\Sigma)$ on every trailing window the backtest actually inverts or consumes.
+Table~\ref{tab:condition-snapshot} compares the full history with the last window.
+The full-sample matrix is a description of the panel.
+It is not the matrix used to form a weight.
+
+\input{../02_output/tables/matrix_diagnostics_summary.tex}
+\input{../02_output/tables/matrix_diagnostics_snapshot.tex}
+
+The sample covariance is positive definite in every window, and it is still ill-conditioned.
+Across the month-end dates the median condition number is 672 and the maximum is 1{,}949.
+The last 252-day window, ending 30 September 2026, reaches 1{,}508.
+Collinear equity ETFs and collinear Treasury ETFs produce the small eigenvalues.
+The ratio $T/N = 21$ is not, by itself, a guarantee that $\kappa(\Sigma)$ is tame.
+A median Ledoit--Wolf intensity of only 0.035 cuts the median condition number to 143 and the maximum to 255.
+Marchenko--Pastur denoising, with $\sigma^2 = 1$, places the median upper edge at $\lambda_+ = 1.48$ and keeps a median of two correlation eigenvalues above it.
+The median condition number of the denoised covariance is 181.
+On the full sample, where $T = 2{,}974$, the same clip is stronger still: the condition number falls from 394 to 120, compared with 261 for Ledoit--Wolf.
+The trace is unchanged, because the diagonal is pinned to the sample variances.
+Equation~\eqref{eq:inverse} therefore amplifies a real subspace on the windows that form the weights.
+Shrinkage and the spectral clip both reduce that amplification.
+The mean-variance rows measure the error that remains in $\mu$.
+
+Figure~\ref{fig:dendrogram} is the single-linkage tree on the last estimation window, using distance \eqref{eq:euclidean}.
+Figure~\ref{fig:heatmap} shows the correlation in listing order and in the quasi-diagonal order from the same linkage.
+SPY and QQQ merge first, and EEM, IWM, EFA, and HYG join that equity-and-credit branch.
+TLT and IEF merge, with LQD attached to the rates branch.
+Gold, REITs, and commodities stay peripheral until late in the tree.
+The quasi-diagonal heatmap uses that leaf order, so the within-branch correlations sit on the diagonal.
+The bisection in \eqref{eq:alpha} cuts the same list.
+The tree is the portfolio's risk partition.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{01_dendrogram.pdf}
+  \caption{Single-linkage dendrogram on the Euclidean distance between correlation-distance profiles. The window is the last 252-day sample used by the backtest.}
+  \label{fig:dendrogram}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{02_correlation_heatmaps.pdf}
+  \caption{Sample correlation of the same window, in the original ticker order and after quasi-diagonal seriation. The color scale is common and runs from $-1$ to $1$.}
+  \label{fig:heatmap}
+\end{figure}
+
+\subsection{Out-of-sample performance}
+
+Table~\ref{tab:performance} reports every configured strategy, net of the five-basis-point L1 cost.
+Figure~\ref{fig:wealth} plots the four books the comparison is built around: sample mean-variance, sample global minimum variance, inverse volatility, and HRP on the denoised covariance.
+No Sharpe difference in the table is dressed up as a test of statistical significance.
+The paths share a decade that includes the 2020 drawdown and the 2022 rates selloff, and a single realized path is not a sampling distribution.
+
+\input{../02_output/tables/performance_metrics.tex}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{03_cumulative_wealth_drawdown.pdf}
+  \caption{Out-of-sample growth of one unit and the drawdown of the same net-of-cost paths. Mean-variance and global minimum variance use the sample covariance. HRP uses the Marchenko--Pastur covariance.}
+  \label{fig:wealth}
+\end{figure}
+
+Equal weight records the highest Sharpe ratio on this path, 0.86, with an 8.9\% annualized return, 10.6\% volatility, a maximum drawdown of $-22.2\%$, and average rebalance turnover of 2.4\% of L1 weight.
+Its HHI is 0.083, which is $1/N$ for twelve assets, so the effective number of holdings stays at 12.
+Inverse volatility is close on Sharpe, at 0.82, with volatility of 8.5\% and 9.3 effective holdings.
+
+Global minimum variance is the lowest-volatility book, at 5.4\%, with a maximum drawdown of $-18.0\%$.
+It also earns 2.6\% annualized and holds about two effective bets (HHI 0.51), the low-risk cluster rather than a diversified mix.
+Denoising the covariance inside the same program raises the Sharpe ratio from 0.51 to 0.54 and the effective number of holdings from 2.01 to 2.33.
+
+Mean-variance produces the highest annualized return, 11.9\%, and the highest terminal wealth in Figure~\ref{fig:wealth}.
+The same path has 17.8\% volatility, a maximum drawdown of $-25.8\%$, a Sharpe ratio of 0.72, average turnover of 58\%, and an HHI of 0.69, or 1.6 effective holdings.
+The holdings panel shows the mechanism.
+The optimized book spends long stretches in a single ETF, and the identity of that ETF changes with the trailing sample mean.
+Solving \eqref{eq:mvo} on the denoised covariance leaves the book in the same place: Sharpe ratio 0.73, HHI 0.69, turnover 56\%.
+The L2 penalty is the term that moves it.
+Turnover falls to 51\%, HHI falls to 0.57, and the Sharpe ratio rises to 0.75.
+Maximum Sharpe is a different use of the same mean vector.
+Its Sharpe ratio is 0.55, turnover is 51\%, and the maximum drawdown of $-26.9\%$ is the deepest in the table.
+
+HRP on the sample covariance returns 4.1\% annualized at 6.6\% volatility, with a Sharpe ratio of 0.64, turnover of 13\%, a maximum drawdown of $-19.6\%$, and 5.0 effective holdings.
+Marchenko--Pastur denoising reproduces that path almost exactly (Sharpe ratio 0.63, turnover 13\%, 5.0 effective holdings).
+Ledoit--Wolf shrinkage is the covariance choice that changes HRP on this universe.
+The Sharpe ratio rises to 0.72, the same level as sample mean-variance, at 6.7\% volatility, 13\% turnover, a maximum drawdown of $-19.9\%$, and 5.5 effective holdings.
+Turnover for every HRP variant is about one quarter of mean-variance turnover.
+The HRP target moves when cluster risk moves, and the rebalance corrects the drift in \eqref{eq:drift}.
+
+\subsection{Weight stability}
+
+Figure~\ref{fig:weights} plots the drifted HRP (RMT) holdings, the drifted mean-variance holdings, and the HHI path of the four comparison books.
+A stack that is almost constant, combined with an HHI near $1/N = 1/12 \approx 0.083$, is a diversified and stable book.
+An HHI near one is a one-asset book.
+HRP sits between those extremes by construction: \eqref{eq:alpha} gives more capital to the calmer cluster, so HHI is larger than equal weight whenever cluster variances differ, and it is smaller than a corner solution because every split keeps both children unless a variance is numerically zero.
+The figure is the time-series version of that statement.
+Average HHI and the inverse-Herfindahl effective number in Table~\ref{tab:performance} compress the same paths.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\textwidth]{04_weight_stability_hhi.pdf}
+  \caption{Drifted holdings of HRP on the denoised covariance and of long-only mean-variance on the sample covariance, with the Herfindahl path of the comparison set. HHI uses the weights that earned each day's return, not the post-trade target alone.}
+  \label{fig:weights}
+\end{figure}
+
+The stability is not free in every state of the world.
+A cluster variance in \eqref{eq:cluster-var} still depends on a covariance estimate, and a sharp change in the dendrogram can reallocate a large block of capital at the next month-end.
+That reallocation is a feature of using the tree: the book is allowed to change when the correlation structure changes, and it is not allowed to change because one asset's sample mean ticked up.
+Transaction costs make the distinction observable.
+A method that turns the book over to chase $\mu$ pays $c\tau_t$ repeatedly.
+A method whose targets move only when $\Sigma$ moves pays less often and, in this design, pays on the actual drifted gap rather than on the gap between two uninvested target vectors.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+The inverse in \eqref{eq:inverse} is the mathematical object behind Markowitz's curse, and the Marchenko--Pastur edge in \eqref{eq:mp} is a concrete rule for which eigenvalues of a correlation matrix are indistinguishable from noise.
+Ledoit--Wolf shrinkage is the corresponding convex combination toward a perfectly conditioned target.
+Neither cleanup supplies a mean vector worth maximizing.
+HRP steps around both problems.
+Distance \eqref{eq:distance}, the Euclidean profile distance \eqref{eq:euclidean}, and the seriation of the linkage produce an order.
+Bisection \eqref{eq:alpha} allocates capital by comparing cluster variances \eqref{eq:cluster-var} that are themselves inverse-variance portfolios.
+The output is long-only and fully invested, the covariance enters only through those quadratic forms, and the walk-forward clock never applies a weight to a return that was inside its estimation window.
+
+On the twelve-ETF panel the sample covariance is positive definite and still ill-conditioned.
+The median condition number on the 252-day allocation windows is 672.
+A shrinkage intensity of about 3.5\%, or a Marchenko--Pastur clip that retains two signal eigenvalues, each reduces that number by a factor of about four.
+Equal weight, which uses neither $\mu$ nor $\Sigma$, records the highest Sharpe ratio on the realized path, 0.86.
+Mean-variance records the highest terminal wealth and remains a one-asset book after the covariance is denoised, with turnover near 56\% and an HHI near 0.69.
+HRP with the Ledoit--Wolf covariance records a Sharpe ratio of 0.72 at 6.7\% volatility, 13\% turnover, and 5.5 effective holdings.
+Table~\ref{tab:performance} and Figures~\ref{fig:wealth}--\ref{fig:weights} are that comparison.
+The universe, the window, and the cost that produced it are the entries in the study configuration.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
